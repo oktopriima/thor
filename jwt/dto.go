@@ -1,15 +1,17 @@
 package jwt
 
 import (
+	"bytes"
 	"encoding/json"
-	"fmt"
-	"github.com/golang-jwt/jwt/v5"
-	"log"
 	"time"
+
+	gojwt "github.com/golang-jwt/jwt/v5"
 )
 
 type Params struct {
-	ID  string
+	// ID becomes the token's subject ("sub"). Required.
+	ID string
+	// Obj is optional extra data, stored as JSON in the "obj" claim.
 	Obj interface{}
 }
 
@@ -19,13 +21,33 @@ type Request struct {
 	Issuer       string
 }
 
+// Claims are the verified claims of an access token. Times use the standard
+// JWT representation (seconds), so any JWT library reads them correctly.
+type Claims struct {
+	gojwt.RegisteredClaims
+	Obj json.RawMessage `json:"obj,omitempty"`
+}
+
+// DecodeObj decodes the "obj" claim into v. Decode into a typed struct to keep
+// exact types; when decoding into interface{}, numbers become json.Number so
+// large integers keep their precision. If there is no obj claim, v is untouched.
+func (c *Claims) DecodeObj(v interface{}) error {
+	if len(c.Obj) == 0 {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(c.Obj))
+	dec.UseNumber()
+	return dec.Decode(v)
+}
+
 type Response struct {
-	Token        string `json:"token"`
-	RefreshToken string `json:"refresh_token"`
-	ExpiredAt    int64  `json:"expired_at"`
-	CreatedAt    int64  `json:"created_at"`
-	Audience     string `json:"audience"`
-	Issuer       string `json:"issuer"`
+	Token            string `json:"token"`
+	RefreshToken     string `json:"refresh_token"`
+	ExpiredAt        int64  `json:"expired_at"`         // unix seconds
+	CreatedAt        int64  `json:"created_at"`         // unix seconds
+	RefreshExpiredAt int64  `json:"refresh_expired_at"` // unix seconds
+	Audience         string `json:"audience"`
+	Issuer           string `json:"issuer"`
 }
 
 func (r *Response) GetIssuer() string {
@@ -49,11 +71,15 @@ func (r *Response) GetStringRefreshToken() string {
 }
 
 func (r *Response) GetTimeExpiredAt() time.Time {
-	return time.Unix(0, r.ExpiredAt)
+	return time.Unix(r.ExpiredAt, 0)
 }
 
 func (r *Response) GetTimeCreatedAt() time.Time {
-	return time.Unix(0, r.CreatedAt)
+	return time.Unix(r.CreatedAt, 0)
+}
+
+func (r *Response) GetTimeRefreshExpiredAt() time.Time {
+	return time.Unix(r.RefreshExpiredAt, 0)
 }
 
 type TokenResponse interface {
@@ -71,6 +97,7 @@ type GetToken interface {
 type GetTime interface {
 	GetTimeExpiredAt() time.Time
 	GetTimeCreatedAt() time.Time
+	GetTimeRefreshExpiredAt() time.Time
 }
 
 type GetObject interface {
@@ -80,53 +107,4 @@ type GetObject interface {
 type GetString interface {
 	GetIssuer() string
 	GetAudience() string
-}
-
-func CreateResponse(token, refreshToken, key string) TokenResponse {
-	extract, err := Extract(token, key)
-	if err != nil {
-		log.Fatalf("error found %v", err)
-	}
-	return &Response{
-		ExpiredAt:    extract.Exp,
-		CreatedAt:    extract.Cre,
-		Audience:     extract.Aud,
-		Issuer:       extract.Iss,
-		Token:        token,
-		RefreshToken: refreshToken,
-	}
-}
-
-type Extracted struct {
-	Id  string      `json:"_id"`
-	Iss string      `json:"iss"`
-	Aud string      `json:"aud"`
-	Cre int64       `json:"cre"`
-	Exp int64       `json:"exp"`
-	Obj interface{} `json:"obj"`
-}
-
-func Extract(token, key string) (*Extracted, error) {
-	t, err := jwt.Parse(token, func(token *jwt.Token) (interface{}, error) {
-		return []byte(key), nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("error parse token")
-	}
-
-	if claims, ok := t.Claims.(jwt.MapClaims); ok && t.Valid {
-		jsonBody, err := json.Marshal(claims)
-		if err != nil {
-			return nil, err
-		}
-
-		resp := new(Extracted)
-		if err := json.Unmarshal(jsonBody, resp); err != nil {
-			return nil, err
-		}
-
-		return resp, nil
-	}
-
-	return nil, fmt.Errorf("invalid token")
 }
